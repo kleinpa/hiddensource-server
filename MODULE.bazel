@@ -1,28 +1,153 @@
 module(name = "hiddensource_server")
 
-bazel_dep(name = "rules_pkg", version = "0.9.1")
-bazel_dep(name = "rules_oci", version = "1.4.3")
+bazel_dep(name = "aspect_bazel_lib", version = "2.21.1")
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_cc", version = "0.2.22")
+bazel_dep(name = "rules_distroless", version = "0.9.4")
+bazel_dep(name = "rules_oci", version = "2.3.0")
+bazel_dep(name = "rules_pkg", version = "1.3.0")
+bazel_dep(name = "rules_python", version = "2.3.3")
+bazel_dep(name = "rules_sourcemod", version = "1.0.0")
 bazel_dep(name = "rules_steam")
-
 git_override(
     module_name = "rules_steam",
-    commit = "2423ec2575a5f27cbefcc0b5d7a10126ccc5ce30",
+    commit = "b9a8f0c39e23c4d3249f0165f814b53f1eaa395f",
     remote = "https://github.com/lanofdoom/rules_steam.git",
 )
 
-steam = use_extension("@rules_steam//:steam.bzl", "steam")
-steam.app(name = "srcds", app = "205", os = "windows")
-steam.app(name = "sdk", app = "215", os = "windows")
-use_repo(steam, "srcds", "sdk")
-
-oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
-
-oci.pull(
-    name = "debian_i386",
-    tag = "bookworm-slim",
-    image = "docker.io/i386/debian",
+bazel_dep(name = "auth_by_steam_group")
+git_override(
+    module_name = "auth_by_steam_group",
+    commit = "4305a9f73bc0243e26be28853576e2d8bd59118d",
+    remote = "https://github.com/lanofdoom/auth-by-steam-group.git",
 )
-use_repo(oci, "debian_i386")
 
-repos = use_extension("//:repos.bzl", "repos_bzlmod")
-use_repo(repos, "auth_by_steam_group", "hidden", "metamod", "sourcemod")
+git_override(
+    module_name = "rules_sourcemod",
+    commit = "f0573a67a72dbdf366f23233b5d515498aead03c",
+    remote = "https://github.com/kleinpa/rules_sourcemod.git",
+)
+
+# Cross-compile 32-bit Windows targets (srcds_headless.exe, MetaMod, SourceMod,
+# and extensions) from Linux via rules_sourcemod's clang-cl/lld-link + xwin
+# toolchain, and build Linux exec tools (spcomp) with rules_sourcemod's hermetic
+# Clang toolchain. `accept_license = True` acknowledges Microsoft's Windows SDK
+# and MSVC++ Runtime license (https://github.com/Jake-Shadle/xwin#license).
+sourcemod = use_extension("@rules_sourcemod//:extensions.bzl", "sourcemod")
+sourcemod.windows_cross_toolchain(accept_license = True)
+use_repo(sourcemod, "llvm_toolchain_windows_x86_32")
+
+register_toolchains(
+    "@rules_sourcemod//linux:all",
+    "@llvm_toolchain_windows_x86_32//:cc-toolchain-x86_32-windows",
+)
+
+# Unlike counterstrikesource-server and cs2-server (which list the handful of
+# libraries their ELF binaries link against), this image runs a 32-bit Windows
+# PE under wine, so the userland is i386 bookworm (the last Debian release with
+# full i386 support) pinned to a snapshot date.
+#
+# //:srcds_headless runs the server without an X display and //:image invokes
+# wine directly, so xvfb, bash, and coreutils are not needed. libz-mingw-w64 is
+# named explicitly alongside wine so @bookworm//libz-mingw-w64:data is exposed
+# for //:wine_zlib1_dll.
+#
+# Nothing updates the date automatically -- bump both snapshot URLs below
+# together to pick up newer packages and security fixes.
+apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")
+apt.sources_list(
+    architectures = ["i386"],
+    components = [
+        "main",
+        "contrib",
+    ],
+    suites = ["bookworm"],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian/20260801T000000Z"],
+)
+apt.sources_list(
+    architectures = ["i386"],
+    components = [
+        "main",
+        "contrib",
+    ],
+    suites = ["bookworm-security"],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian-security/20260801T000000Z"],
+)
+apt.install(
+    dependency_set = "bookworm",
+    packages = [
+        "ca-certificates:i386",
+        "libz-mingw-w64:i386",
+        "wine:i386",
+    ],
+    suites = [
+        "bookworm",
+        "bookworm-security",
+    ],
+)
+use_repo(apt, "bookworm")
+
+# Refresh //:steam.lock.json with: bazel run @rules_steam//steam:update_lock
+steam = use_extension("@rules_steam//steam:extensions.bzl", "steam")
+steam.lock(file = "//:steam.lock.json")
+steam.app(
+    name = "srcds_2006",
+    app = 205,
+    arch = "32",
+    os = "windows",
+)
+
+# Steamworks SDK Redist, for a current 32-bit steamclient.dll; app 205's copy
+# predates Valve's current Steam CM protocol and cannot connect to Steam servers.
+steam.app(
+    name = "steamworks_sdk_redist",
+    app = 1007,
+    arch = "32",
+    os = "windows",
+)
+use_repo(steam, "srcds_2006", "steamworks_sdk_redist")
+
+#
+# File Dependencies
+#
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+# The Hidden: Source Beta 4b full release. Never distributed through Steam; the
+# mod includes a Linux server_i486.so, which is unusable because Valve's Source
+# 2006 dedicated server (app 205) ships only for Windows.
+http_archive(
+    name = "hidden",
+    build_file_content = """\
+filegroup(
+    name = "all",
+    srcs = glob(["**/*"], exclude = ["WORKSPACE", "BUILD.bazel"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "ae73d35c42a8521dc0c0ebda99e85f3e731176d04abeb7c6263ca4bca0cfe7ae",
+    urls = ["http://www.hidden-source.com/downloads/hsb4b-full.zip"],
+)
+
+#
+# Test Dependencies
+#
+
+PYTHON_VERSION = "3.13"
+
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(
+    is_default = True,
+    python_version = PYTHON_VERSION,
+)
+
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+pip.parse(
+    hub_name = "hiddensource_server_pypi",
+    python_version = PYTHON_VERSION,
+    requirements_lock = "//tests:requirements.txt",
+)
+use_repo(pip, "hiddensource_server_pypi")
