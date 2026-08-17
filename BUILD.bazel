@@ -1,133 +1,367 @@
-load("@rules_pkg//:pkg.bzl", "pkg_tar")
-load("@rules_oci//oci:defs.bzl", "oci_image", "oci_push", "oci_tarball")
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_img//img:image.bzl", "image_manifest")
+load("@rules_img//img:layer.bzl", "file_metadata", "image_layer")
+load("@rules_img//img:load.bzl", "image_load")
+load("@rules_img//img:push.bzl", "image_push")
+load("@rules_sourcemod//:defs.bzl", "platform_transition_pkg", "sourcemod_addon")
+load("@srcds_2006//:defs.bzl", "BUILD_ID")
+load("//:mapcycle.bzl", "mapcycle_file")
 
-#
-# Source Dedicated Server Layer
-#
-
-pkg_tar(
-    name = "srcds_layer",
-    srcs = ["@srcds//:files"],
-    package_dir = "/opt/game",
+# SourceMod's maplist loader (smn_maplists.cpp) initializes last_modified_time
+# to 0 and skips parsing any file unless st_mtime > 0, which trips on
+# rules_img's epoch-0 default mtime. Match rules_pkg's portable 2000-01-01.
+_MTIME = "2000-01-01T00:00:00Z"
+_DEFAULT_METADATA = file_metadata(
+    mode = "0644",
+    mtime = _MTIME,
 )
 
 #
-# Source SDK Base 2006 Layer
+# Source 2006 Dedicated Server Layer
 #
+# App 205 carries both the engine (bin/*.dll) and the loose hl2/ content the
+# mod mounts via `Game hl2`. App 215 (Source SDK Base 2006) is omitted: its vpk
+# content requires a logged-in Steam client to mount and adds 2.8 GB of
+# duplicates.
+#
+# `tags = ["manual"]` on internal layer and staging targets excludes them from
+# host-platform `//...` wildcards (on x86_64) so layers are built once via
+# //:image's transition to //base:linux_i386 rather than twice.
+image_layer(
+    name = "srcds_layer",
+    default_metadata = _DEFAULT_METADATA,
+    srcs = {
+        "/opt/game/": "@srcds_2006",
+    },
+    tags = ["manual"],
+)
 
-pkg_tar(
-    name = "sdk_layer",
-    srcs = ["@sdk//:files"],
-    package_dir = "/opt/game",
+# App 205's bundled steamclient.dll (both bin/steamclient.dll in depot 205 and
+# the root steamclient.dll in app 205's pinned depot 1004 snapshot) predates
+# Valve's current Steam CM protocol ("Could not establish connection to Steam
+# servers."). Layering the current Steamworks SDK redistributable at /opt/game
+# (next to srcds_headless.exe, which LoadLibrary searches ahead of bin/)
+# replaces steamclient.dll, tier0_s.dll, and vstdlib_s.dll with current builds
+# that still export SteamClient006 and SteamGameServer002.
+image_layer(
+    name = "steam_sdk_layer",
+    default_metadata = _DEFAULT_METADATA,
+    srcs = {
+        "/opt/game/": "@steamworks_sdk_redist",
+    },
+    tags = ["manual"],
+)
+
+# Headless SUBSYSTEM:CONSOLE replacement for Valve's GUI-subsystem srcds.exe
+# so server console output goes directly to container stdout without Xvfb.
+cc_binary(
+    name = "srcds_headless",
+    srcs = ["srcds_headless.c"],
+    features = ["static_link_msvcrt"],
+    linkopts = [
+        "/SUBSYSTEM:CONSOLE",
+        "kernel32.lib",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:x86_32",
+        "@platforms//os:windows",
+    ],
+)
+
+platform_transition_pkg(
+    name = "srcds_headless_windows",
+    src = ":srcds_headless",
+    tags = ["manual"],
+    target_platform = "@rules_sourcemod//platforms:windows_x86_32",
+)
+
+image_layer(
+    name = "srcds_headless_layer",
+    default_metadata = file_metadata(
+        mode = "0755",
+        mtime = _MTIME,
+    ),
+    srcs = {
+        "/opt/game/": ":srcds_headless_windows",
+    },
+    tags = ["manual"],
+)
+
+# wine's builtin user32.dll delay-loads zlib1.dll. //base:base_files_layer puts
+# a symlink in wine's system32, but on a fresh WINEPREFIX wine's DLL search does
+# not reliably find it there; placing a copy next to the executable is
+# unconditional.
+#
+# `tags = ["manual"]` excludes targets that depend on @bookworm's i386-only
+# `select()` from host-platform wildcard patterns (`//...`, `//:all`); they are
+# built via :image's platform transition (`//:build_test`, `//:image_load`).
+genrule(
+    name = "wine_zlib1_dll",
+    srcs = ["@bookworm//libz-mingw-w64:data"],
+    outs = ["zlib1.dll"],
+    cmd = "tar xzOf $(SRCS) ./usr/i686-w64-mingw32/lib/zlib1.dll > $@",
+    tags = ["manual"],
+)
+
+image_layer(
+    name = "wine_zlib1_layer",
+    default_metadata = _DEFAULT_METADATA,
+    srcs = {
+        "/opt/game/zlib1.dll": ":wine_zlib1_dll",
+    },
+    tags = ["manual"],
 )
 
 #
 # Hidden Layer
 #
-
-pkg_tar(
+image_layer(
     name = "hidden_layer",
-    srcs = ["@hidden//:all"],
-    package_dir = "/opt/game",
-    strip_prefix = "external/_main~repos_bzlmod~hidden",
+    default_metadata = _DEFAULT_METADATA,
+    srcs = {
+        "/opt/game/": "@hidden//:all",
+    },
+    tags = ["manual"],
 )
 
 #
-# MetaMod Layer
+# MetaMod + SourceMod and Authorization Layers
 #
-
-pkg_tar(
-    name = "metamod_layer",
-    srcs = ["@metamod//:all"],
-    package_dir = "/opt/game/hidden",
-    strip_prefix = "external/_main~repos_bzlmod~metamod",
+# :image transitions to linux_i386 for //base's Debian packages, so Windows
+# engine addons transition to windows_x86_32 via platform_transition_pkg (which
+# preserves SourceModFilesInfo install paths) and are staged into mod-relative
+# trees by sourcemod_addon for image_layer.
+#
+platform_transition_pkg(
+    name = "sourcemod_ep1_windows",
+    src = "@rules_sourcemod//sourcemod:sourcemod_ep1",
+    tags = ["manual"],
+    target_platform = "@rules_sourcemod//platforms:windows_x86_32",
 )
 
-pkg_tar(
-    name = "metamod_vdf_layer",
-    srcs = [":metamod.vdf"],
-    package_dir = "/opt/game/hidden/addons",
+sourcemod_addon(
+    name = "sourcemod",
+    tags = ["manual"],
+    deps = [
+        ":sourcemod_ep1_windows",
+        "@rules_sourcemod//sourcemod:plugin_basecommands",
+        "@rules_sourcemod//sourcemod:plugin_mapchooser",
+        "@rules_sourcemod//sourcemod:plugin_nextmap",
+        "@rules_sourcemod//sourcemod:plugin_nominations",
+        "@rules_sourcemod//sourcemod:plugin_rockthevote",
+    ],
 )
 
-#
-# SourceMod Layer
-#
-
-pkg_tar(
+image_layer(
     name = "sourcemod_layer",
-    srcs = ["@sourcemod//:all"],
-    empty_dirs = ["/opt/game/hidden/addons/sourcemod/configs"],
-    package_dir = "/opt/game/hidden",
-    strip_prefix = "external/_main~repos_bzlmod~sourcemod",
+    default_metadata = _DEFAULT_METADATA,
+    srcs = {
+        "/opt/game/hidden/": ":sourcemod",
+    },
+    tags = ["manual"],
+)
+
+# Overrides MetaMod's stock addons/metamod.vdf with the mod-relative loader
+# path (`../hidden/addons/metamod/bin/server`). Kept as its own layer so layer
+# stacking overrides the file cleanly.
+image_layer(
+    name = "metamod_vdf_layer",
+    default_metadata = _DEFAULT_METADATA,
+    srcs = {
+        "/opt/game/hidden/addons/metamod.vdf": "metamod.vdf",
+    },
+    tags = ["manual"],
+)
+
+platform_transition_pkg(
+    name = "auth_by_steam_group_windows",
+    src = "@auth_by_steam_group",
+    tags = ["manual"],
+    target_platform = "@rules_sourcemod//platforms:windows_x86_32",
+)
+
+sourcemod_addon(
+    name = "authorization",
+    tags = ["manual"],
+    deps = [":auth_by_steam_group_windows"],
+)
+
+image_layer(
+    name = "authorization_layer",
+    default_metadata = _DEFAULT_METADATA,
+    srcs = {
+        "/opt/game/hidden/": ":authorization",
+    },
+    tags = ["manual"],
 )
 
 #
-# Authorization Layer
+# Mapcycle Layer
 #
+mapcycle_file(
+    name = "mapcycle",
+    srcs = ["@hidden//:all"],
+    tags = ["manual"],
+)
 
-pkg_tar(
-    name = "authorization_layer",
-    package_dir = "/opt/game/hidden",
-    srcs = ["@auth_by_steam_group//:all"],
-    strip_prefix = "external/_main~repos_bzlmod~auth_by_steam_group",
+image_layer(
+    name = "mapcycle_layer",
+    default_metadata = _DEFAULT_METADATA,
+    srcs = {
+        "/opt/game/hidden/cfg/mapcycle.txt": ":mapcycle",
+    },
+    tags = ["manual"],
 )
 
 #
 # Config Layer
 #
+# Stubs prevent SourceMod from generating default cfg/sourcemod/*.cfg files on
+# first boot and clobbering server.cfg's convars. Non-empty because Source
+# 2006's `exec` underflows `size - 1` on a 0-byte file ("larger than 20MB"),
+# and free of semicolons because Cbuf_Execute splits commands before `//`.
+write_file(
+    name = "sourcemod_mapchooser_workaround",
+    out = "mapchooser.cfg",
+    content = [
+        "// Intentionally empty.",
+        "",
+    ],
+    tags = ["manual"],
+)
 
-pkg_tar(
+write_file(
+    name = "sourcemod_rtv_workaround",
+    out = "rtv.cfg",
+    content = [
+        "// Intentionally empty.",
+        "",
+    ],
+    tags = ["manual"],
+)
+
+image_layer(
     name = "config_layer",
-    srcs = [":server.cfg"],
-    package_dir = "/opt/game/hidden/cfg/templates",
+    default_metadata = _DEFAULT_METADATA,
+    srcs = {
+        "/opt/game/hidden/cfg/server.cfg": "server.cfg",
+        "/opt/game/hidden/cfg/sourcemod/mapchooser.cfg": ":sourcemod_mapchooser_workaround",
+        "/opt/game/hidden/cfg/sourcemod/rtv.cfg": ":sourcemod_rtv_workaround",
+    },
+    tags = ["manual"],
 )
 
 #
 # Final Image
 #
 
-pkg_tar(
-    name = "entrypoint_layer",
-    srcs = [":entrypoint.sh"],
-    package_dir = "/",
+# Writable /tmp for WINEPREFIX when running with a read-only root filesystem.
+image_layer(
+    name = "tmp_layer",
+    empty_dirs = ["/tmp"],
+    file_metadata = {
+        "/tmp": file_metadata(
+            mode = "1777",
+            mtime = _MTIME,
+        ),
+    },
+    tags = ["manual"],
 )
 
-oci_image(
+write_file(
+    name = "image_config_fragment",
+    out = "image_config_fragment.json",
+    content = [json.encode({
+        "config": {
+            "ExposedPorts": {
+                "27015/tcp": {},
+                "27015/udp": {},
+            },
+        },
+    })],
+    tags = ["manual"],
+)
+
+# Assembled from scratch out of //base and the layers below (`linux/386` to
+# match the 32-bit Windows engine and wine).
+#
+# As in counterstrikesource-server and cs2-server, there is no entrypoint
+# script: wine + srcds_headless.exe is the entrypoint, carrying the flags the
+# image insists on, and cmd carries what a deployment overrides (Kubernetes
+# `args:`). Convar values with spaces take a single unquoted element (e.g.
+# `+hostname`, `Server Name`); wine quotes them when building the Win32 command
+# line.
+image_manifest(
     name = "image",
-    base = "@debian_i386",
-    entrypoint = ["/entrypoint.sh"],
+    base = "//base",
+    cmd = [
+        "+map",
+        "hdn_traindepot",
+    ],
+    config_fragment = ":image_config_fragment",
+    entrypoint = [
+        "/usr/bin/wine",
+        "/opt/game/srcds_headless.exe",
+        "-console",
+        "-game",
+        "hidden",
+        "-strictbindport",
+        "+ip",
+        "0.0.0.0",
+    ],
     env = {
-        "HIDDEN_HOSTNAME": "",
-        "HIDDEN_MAP": "hdn_traindepot",
-        "HIDDEN_MOTD": "",
-        "HIDDEN_PASSWORD": "",
-        "HIDDEN_PORT": "27015",
-        "RCON_PASSWORD": "",
-        "STEAM_GROUP_ID": "",
-        "STEAM_API_KEY": "",
+        "HOME": "/root",
+        "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
+        "WINEDEBUG": "-all",
+        "WINEPREFIX": "/tmp/wine",
+        # Bypass Debian's #!/bin/sh wrapper so no shell package is needed.
+        "WINESERVER": "/usr/lib/wine/wineserver32",
     },
-    tars = [
+    # do not sort: layers are stacked in this order and later ones overwrite
+    # earlier ones.
+    layers = [
         ":srcds_layer",
-        ":sdk_layer",
+        ":steam_sdk_layer",
+        ":srcds_headless_layer",
+        ":wine_zlib1_layer",
         ":hidden_layer",
-        ":metamod_layer",
-        ":metamod_vdf_layer",
         ":sourcemod_layer",
+        ":metamod_vdf_layer",
         ":authorization_layer",
+        ":mapcycle_layer",
         ":config_layer",
-        ":entrypoint_layer",
+        ":tmp_layer",
+    ],
+    platform = "//base:linux_i386",
+    visibility = ["//visibility:public"],
+    working_dir = "/opt/game",
+)
+
+image_load(
+    name = "image_load",
+    image = ":image",
+    registry = "ghcr.io",
+    repository = "kleinpa/hiddensource-server",
+    tag = "bazel",
+    visibility = ["//tests:__pkg__"],
+)
+
+image_push(
+    name = "image_push",
+    image = ":image",
+    registry = "ghcr.io",
+    repository = "kleinpa/hiddensource-server",
+    tag_list = [
+        "latest",
+        "build{}".format(BUILD_ID),
     ],
 )
 
-oci_tarball(
-    name = "image_tarball",
-    image = ":image",
-    repo_tags = ["hiddensource-server:bazel"],
-)
-
-oci_push(
-    name = "image_push",
-    image = ":image",
-    remote_tags = ["latest"],
-    repository = "ghcr.io/lanofdoom/hiddensource-server",
+build_test(
+    name = "build_test",
+    targets = [
+        ":image",
+    ],
 )
