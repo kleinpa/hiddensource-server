@@ -1,0 +1,106 @@
+"""The image's base system.
+
+There is no pulled base image: the userland is the Debian packages installed by
+the apt.install call in //MODULE.bazel, which explains which ones and why this
+is bookworm/i386. Where counterstrikesource-server names each Debian package as
+its own layer, this one takes rules_distroless's `:flat` target, which merges
+the ~110-package wine closure and dpkg status into a single tar.
+"""
+
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_distroless//distroless:defs.bzl", "cacerts")
+load("@rules_img//img:image.bzl", "image_manifest")
+load("@rules_img//img:layer.bzl", "file_metadata", "image_layer")
+
+# 32-bit Windows dedicated server run under 32-bit wine on linux/386.
+platform(
+    name = "linux_i386",
+    constraint_values = [
+        "@platforms//cpu:x86_32",
+        "@platforms//os:linux",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
+# Keep /etc/hosts authoritative ahead of DNS (glibc's built-in default reverses
+# the order).
+write_file(
+    name = "nsswitch_conf",
+    out = "nsswitch.conf",
+    content = [
+        "passwd: files",
+        "group: files",
+        "hosts: files dns",
+        "",
+    ],
+)
+
+# wine requires an /etc/passwd entry to resolve the user's name and home
+# directory; base-passwd is not installed.
+write_file(
+    name = "passwd_file",
+    out = "passwd",
+    content = [
+        "root:x:0:0:root:/root:/sbin/nologin",
+        "",
+    ],
+)
+
+write_file(
+    name = "group_file",
+    out = "group",
+    content = [
+        "root:x:0:",
+        "",
+    ],
+)
+
+# Debian's wine package ships /usr/bin/wine-stable and /usr/lib/wine/wineserver
+# as #!/bin/sh wrappers and relies on postinst `update-alternatives` to create
+# /usr/bin/wine and /usr/bin/wineserver. Symlink directly to the 32-bit ELF
+# binaries so no shell package is needed, and link wine's builtin user32.dll
+# delay-loaded zlib1.dll into wine's DLL directory.
+#
+# Note: no merged-/usr symlinks (/bin -> usr/bin, /lib -> usr/lib). Unlike
+# amd64 trixie, i386 bookworm .debs still populate real /bin and /lib
+# directories, and stacking symlinks on top replaces them.
+image_layer(
+    name = "base_files_layer",
+    default_metadata = file_metadata(
+        mode = "0644",
+        mtime = "2000-01-01T00:00:00Z",
+    ),
+    srcs = {
+        "/etc/group": ":group_file",
+        "/etc/nsswitch.conf": ":nsswitch_conf",
+        "/etc/passwd": ":passwd_file",
+    },
+    symlinks = {
+        "/usr/bin/wine": "../lib/wine/wine",
+        "/usr/bin/wineserver": "../lib/wine/wineserver32",
+        "/usr/lib/i386-linux-gnu/wine/i386-windows/zlib1.dll": "../../../../i686-w64-mingw32/lib/zlib1.dll",
+    },
+)
+
+# Generates /etc/ssl/certs/ca-certificates.crt (normally built by Debian's
+# postinst) so Wine's crypt32/Schannel and Steam networking trust TLS peers.
+# `manual` excludes it from host-platform `//...` wildcards; `:base` transitions
+# it to `:linux_i386`.
+cacerts(
+    name = "cacerts_layer",
+    package = "@bookworm//ca-certificates:data",
+    tags = ["manual"],
+)
+
+image_manifest(
+    name = "base",
+    # do not sort: layers are stacked in this order and later ones overwrite
+    # earlier ones, so this list is order-dependent, not alphabetical.
+    layers = [
+        "@bookworm//:flat",
+        ":base_files_layer",
+        ":cacerts_layer",
+    ],
+    platform = ":linux_i386",
+    visibility = ["//:__pkg__"],
+)

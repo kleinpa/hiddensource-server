@@ -1,0 +1,44 @@
+{
+  "srcds_2006": {
+    "appId": 205,
+    "branch": "public",
+    "os": "windows",
+    "arch": "32",
+    "buildId": 123345,
+    "depots": [
+      {
+        "depotId": 208,
+        "manifestId": "3149153229693629388"
+      },
+      {
+        "depotId": 207,
+        "manifestId": "1025719905895126023"
+      },
+      {
+        "depotId": 206,
+        "manifestId": "8460749637658605693"
+      },
+      {
+        "depotId": 205,
+        "manifestId": "29462157349265252"
+      },
+      {
+        "depotId": 1004,
+        "manifestId": "3578600867548439549"
+      }
+    ]
+  },
+  "steamworks_sdk_redist": {
+    "appId": 1007,
+    "branch": "public",
+    "os": "windows",
+    "arch": "32",
+    "buildId": 25329704,
+    "depots": [
+      {
+        "depotId": 1004,
+        "manifestId": "7604377918839582995"
+      }
+    ]
+  }
+}
