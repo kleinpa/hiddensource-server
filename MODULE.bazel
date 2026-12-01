@@ -1,31 +1,31 @@
 module(name = "hiddensource_server")
 
-bazel_dep(name = "aspect_bazel_lib", version = "2.21.1")
+bazel_dep(name = "aspect_bazel_lib", version = "2.22.5")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "platforms", version = "1.1.0")
-bazel_dep(name = "rules_cc", version = "0.2.22")
+bazel_dep(name = "rules_cc", version = "0.2.29")
 bazel_dep(name = "rules_distroless", version = "0.9.4")
-bazel_dep(name = "rules_oci", version = "2.3.0")
+bazel_dep(name = "rules_oci", version = "2.3.5")
 bazel_dep(name = "rules_pkg", version = "1.3.0")
-bazel_dep(name = "rules_python", version = "2.3.3")
+bazel_dep(name = "rules_python", version = "2.5.2")
 bazel_dep(name = "rules_sourcemod", version = "1.0.0")
 bazel_dep(name = "rules_steam")
 git_override(
     module_name = "rules_steam",
-    commit = "b9a8f0c39e23c4d3249f0165f814b53f1eaa395f",
+    commit = "046337d1d4416200a3e9c85fab025258d2627b62",
     remote = "https://github.com/lanofdoom/rules_steam.git",
 )
 
 bazel_dep(name = "auth_by_steam_group")
 git_override(
     module_name = "auth_by_steam_group",
-    commit = "4305a9f73bc0243e26be28853576e2d8bd59118d",
+    commit = "07ccde5763cb8b1c01f16564a8b9c3ac4df461ba",
     remote = "https://github.com/lanofdoom/auth-by-steam-group.git",
 )
 
 git_override(
     module_name = "rules_sourcemod",
-    commit = "f0573a67a72dbdf366f23233b5d515498aead03c",
+    commit = "704380829d1aa7d06b8efdc8f941baba6bd693a7",
     remote = "https://github.com/kleinpa/rules_sourcemod.git",
 )
 
