@@ -8,11 +8,9 @@
   ],
   "prHourlyLimit": 0,
   "prConcurrentLimit": 0,
+  "branchConcurrentLimit": 0,
   "automerge": true,
   "automergeType": "branch",
-  "dependencyDashboard": {
-    "enabled": true
-  },
   "postUpgradeTasks": {
     "commands": [
       "bazelisk mod deps --lockfile_mode=update"
@@ -30,17 +28,16 @@
         "patch",
         "pin",
         "digest"
-      ],
-      "matchManagers": [
-        "bazel",
-        "bazel-module",
-        "bazelisk",
-        "devcontainer",
-        "dockerfile",
-        "github-actions",
-        "pip_requirements",
-        "terraform"
       ]
+    },
+    {
+      "description": "Pinned to unmerged feature branches until merged to main",
+      "matchDepNames": [
+        "auth_by_steam_group",
+        "rules_sourcemod",
+        "rules_steam"
+      ],
+      "enabled": false
     }
   ]
 }
