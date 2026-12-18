@@ -96,6 +96,11 @@ class AddonTest(unittest.TestCase):
         "nominations.smx",
         "rockthevote.smx",
         "auth_by_steam_group.smx",
+        "hdn_physcrash.smx",
+        "hsm_autobot.smx",
+        "hsm_blackdeathfix.smx",
+        "hsm_visibility.smx",
+        "hsm_weighter.smx",
     )
 
     def test_metamod_loads_sourcemod(self):
