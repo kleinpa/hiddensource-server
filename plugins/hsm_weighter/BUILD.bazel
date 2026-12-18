@@ -1,0 +1,16 @@
+load("@rules_sourcemod//:defs.bzl", "sourcemod_addon", "sourcemod_plugin")
+
+# Legacy (pre-1.7) SourcePawn syntax; deprecation warnings are expected.
+sourcemod_plugin(
+    name = "plugin",
+    src = "hsm_weighter.sp",
+    plugin_name = "hsm_weighter",
+    werror = False,
+)
+
+sourcemod_addon(
+    name = "hsm_weighter",
+    deps = [":plugin"],
+    translations = ["weighter.phrases.txt"],
+    visibility = ["//visibility:public"],
+)

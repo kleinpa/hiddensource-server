@@ -146,6 +146,14 @@ sourcemod_addon(
     tags = ["manual"],
     deps = [
         ":sourcemod_ep1_windows",
+        # Vendored Hidden:Source plugins. //plugins/hsm_pigshove is built but
+        # deliberately not installed: it replaces the pigstick, which changes
+        # gameplay.
+        "//plugins/hdn_physcrash",
+        "//plugins/hsm_autobot",
+        "//plugins/hsm_blackdeathfix",
+        "//plugins/hsm_visibility",
+        "//plugins/hsm_weighter",
         "@rules_sourcemod//sourcemod:plugin_basecommands",
         "@rules_sourcemod//sourcemod:plugin_mapchooser",
         "@rules_sourcemod//sourcemod:plugin_nextmap",
