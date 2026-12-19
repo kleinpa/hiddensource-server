@@ -34,6 +34,16 @@ class BootTest(unittest.TestCase):
         with Server("+map", "hdn_docks") as server:
             self.assertEqual(server.info().map_name, "hdn_docks")
 
+    def test_boots_on_a_custom_map(self):
+        """Custom maps are merged into the image from a separate repo at build
+        time, unlike the built-in maps that ship inside the game archive
+        itself and are always placed correctly by it. Booting straight onto
+        one catches that merge landing the .bsp anywhere other than
+        hidden/maps/, which a built-in map can never catch.
+        """
+        with Server("+map", "hdn_castle_b4") as server:
+            self.assertEqual(server.info().map_name, "hdn_castle_b4")
+
     def test_convar_values_may_contain_spaces(self):
         """No quotes of our own: wine quotes arguments containing spaces."""
         with Server("+map", "hdn_traindepot", "+hostname", "a b c") as server:
@@ -120,12 +130,17 @@ class AddonTest(unittest.TestCase):
             self.assertNotIn("Unknown command", logs)
 
     def test_mapcycle_lists_the_installed_maps(self):
-        """mapcycle.txt lists real multiplayer maps and excludes tutorials."""
+        """mapcycle.txt lists stock and custom maps and excludes tutorials and broken stock maps."""
         with Server("+map", "hdn_traindepot", "+rcon_password",
                     _RCON_PASSWORD) as server:
             server.wait_for_logs("Loaded plugin nextmap.smx successfully")
             maps = server.rcon(_RCON_PASSWORD, "listmaps").splitlines()
-            self.assertIn("hdn_docks", maps)
+            self.assertIn("hdn_docks", maps, "built-in maps are missing")
+            self.assertIn("hdn_castle_b4", maps, "custom maps are missing")
+            self.assertIn("hdn_decay_fixed", maps)
+            self.assertIn("hdn_origin_fixed", maps)
+            self.assertNotIn("hdn_decay", maps)
+            self.assertNotIn("hdn_origin", maps)
             self.assertNotIn("hdn_tutorial", maps)
             self.assertNotIn("dev_physworld", maps)
             for m in maps:

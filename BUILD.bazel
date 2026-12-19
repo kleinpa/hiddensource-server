@@ -127,6 +127,18 @@ image_layer(
 )
 
 #
+# Maps Layer
+#
+image_layer(
+    name = "maps_layer",
+    default_metadata = _DEFAULT_METADATA,
+    srcs = {
+        "/opt/game/hidden/": "@hiddensource_maps//:all_maps",
+    },
+    tags = ["manual"],
+)
+
+#
 # MetaMod + SourceMod and Authorization Layers
 #
 # :image transitions to linux_i386 for //base's Debian packages, so Windows
@@ -210,7 +222,10 @@ image_layer(
 #
 mapcycle_file(
     name = "mapcycle",
-    srcs = ["@hidden//:all"],
+    srcs = [
+        "@hidden//:all",
+        "@hiddensource_maps//:all_maps",
+    ],
     tags = ["manual"],
 )
 
@@ -335,6 +350,7 @@ image_manifest(
         ":srcds_headless_layer",
         ":wine_zlib1_layer",
         ":hidden_layer",
+        ":maps_layer",
         ":sourcemod_layer",
         ":metamod_vdf_layer",
         ":authorization_layer",
